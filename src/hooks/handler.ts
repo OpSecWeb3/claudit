@@ -25,6 +25,7 @@ export async function handleHook(
   const sessionId = process.env.CLAUDE_SESSION_ID || "unknown";
 
   const allViolations: Violation[] = [];
+  const scanPolicy = policy.credential_scan;
 
   if (input.hook_type === "PreToolUse" && input.tool_name) {
     // 1. Extension allowlist checks
@@ -36,7 +37,7 @@ export async function handleHook(
     // 2. Credential scan on tool input
     if (input.tool_input) {
       const inputStr = JSON.stringify(input.tool_input);
-      const credViolations = scanForCredentials(inputStr, userId, sessionId);
+      const credViolations = scanForCredentials(inputStr, userId, sessionId, scanPolicy);
       allViolations.push(...credViolations);
     }
 
@@ -50,13 +51,13 @@ export async function handleHook(
 
   if (input.hook_type === "PostToolUse" && input.tool_output) {
     // Scan tool output for leaked credentials
-    const credViolations = scanForCredentials(input.tool_output, userId, sessionId);
+    const credViolations = scanForCredentials(input.tool_output, userId, sessionId, scanPolicy);
     allViolations.push(...credViolations);
   }
 
   if (input.hook_type === "UserPromptSubmit" && input.user_prompt) {
     // Scan user input for pasted credentials
-    const credViolations = scanForCredentials(input.user_prompt, userId, sessionId);
+    const credViolations = scanForCredentials(input.user_prompt, userId, sessionId, scanPolicy);
     allViolations.push(...credViolations);
   }
 

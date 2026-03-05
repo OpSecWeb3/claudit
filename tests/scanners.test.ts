@@ -9,7 +9,7 @@ describe("credential scanner", () => {
   it("detects AWS access keys", () => {
     const content = "export AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE";
     const violations = scanForCredentials(content, userId, sessionId);
-    expect(violations).toHaveLength(1);
+    expect(violations.length).toBeGreaterThanOrEqual(1);
     expect(violations[0].type).toBe("credential_detected");
     expect(violations[0].severity).toBe("critical");
     expect(violations[0].details.pattern_name).toBe("aws_access_key");
@@ -59,6 +59,28 @@ describe("credential scanner", () => {
     expect(violations[0].details.pattern_name).toBe("stripe_secret");
   });
 
+  it("detects Authorization headers in curl commands", () => {
+    const content = 'curl -H "Authorization: Bearer abcdef1234567890abcdef" https://api.example.com';
+    const violations = scanForCredentials(content, userId, sessionId);
+    expect(violations.length).toBeGreaterThanOrEqual(1);
+    const names = violations.map((v) => v.details.pattern_name);
+    expect(names.some((n) => n === "authorization_header" || n === "curl_credential_flag")).toBe(true);
+  });
+
+  it("detects X-Api-Key headers", () => {
+    const content = 'X-Api-Key: my_super_secret_api_key_value_here';
+    const violations = scanForCredentials(content, userId, sessionId);
+    expect(violations.length).toBeGreaterThanOrEqual(1);
+    expect(violations[0].details.pattern_name).toBe("authorization_header");
+  });
+
+  it("detects curl -u user:pass", () => {
+    const content = 'curl -u admin:supersecretpassword123 https://api.example.com/data';
+    const violations = scanForCredentials(content, userId, sessionId);
+    expect(violations.length).toBeGreaterThanOrEqual(1);
+    expect(violations.some((v) => v.details.pattern_name === "curl_credential_flag")).toBe(true);
+  });
+
   it("returns empty for clean content", () => {
     const content = 'const greeting = "hello world";';
     expect(scanForCredentials(content, userId, sessionId)).toHaveLength(0);
@@ -76,6 +98,114 @@ describe("credential scanner", () => {
     const preview = violations[0].details.content_preview as string;
     expect(preview).not.toBe(content);
     expect(preview).toContain("****");
+  });
+});
+
+describe("env var credential scanning", () => {
+  const userId = "test-user";
+  const sessionId = "test-session";
+
+  it("detects export of secret-looking env vars", () => {
+    const content = "export API_KEY=sk_some_really_long_secret_value";
+    const violations = scanForCredentials(content, userId, sessionId);
+    const envViolation = violations.find(
+      (v) => v.details.pattern_name === "env_secret_export"
+    );
+    expect(envViolation).toBeDefined();
+    expect(envViolation!.details.var_name).toBe("API_KEY");
+  });
+
+  it("detects export SECRET_TOKEN=value", () => {
+    const content = "export SECRET_TOKEN=mysecretvalue123";
+    const violations = scanForCredentials(content, userId, sessionId);
+    expect(violations.some((v) => v.details.pattern_name === "env_secret_export")).toBe(true);
+  });
+
+  it("detects declare -x AUTH_TOKEN=value", () => {
+    const content = "declare -x AUTH_TOKEN=myauthtoken1234";
+    const violations = scanForCredentials(content, userId, sessionId);
+    expect(violations.some((v) => v.details.pattern_name === "env_secret_export")).toBe(true);
+  });
+
+  it("skips SAFE_ prefixed env var exports", () => {
+    const content = "export SAFE_API_KEY=sk_some_really_long_secret_value";
+    const violations = scanForCredentials(content, userId, sessionId);
+    const envViolation = violations.find(
+      (v) => v.details.pattern_name === "env_secret_export"
+    );
+    expect(envViolation).toBeUndefined();
+  });
+
+  it("skips PUBLIC_ prefixed env var exports", () => {
+    const content = "export PUBLIC_TOKEN=some_long_public_value";
+    const violations = scanForCredentials(content, userId, sessionId);
+    const envViolation = violations.find(
+      (v) => v.details.pattern_name === "env_secret_export"
+    );
+    expect(envViolation).toBeUndefined();
+  });
+
+  it("respects custom safe prefixes from policy", () => {
+    const content = "export TEAM_API_KEY=my_secret_value_here";
+    const policy = { safe_env_prefixes: ["TEAM_", "OK_"] };
+
+    const violations = scanForCredentials(content, userId, sessionId, policy);
+    const envViolation = violations.find(
+      (v) => v.details.pattern_name === "env_secret_export"
+    );
+    expect(envViolation).toBeUndefined();
+  });
+
+  it("detects curl referencing secret-looking $ENV_VAR", () => {
+    const content = 'curl -H "Authorization: Bearer $API_KEY" https://api.example.com';
+    const violations = scanForCredentials(content, userId, sessionId);
+    const refViolation = violations.find(
+      (v) => v.details.pattern_name === "env_secret_reference"
+    );
+    expect(refViolation).toBeDefined();
+    expect(refViolation!.details.var_name).toBe("API_KEY");
+  });
+
+  it("detects curl referencing ${SECRET_TOKEN}", () => {
+    const content = 'curl -H "X-Auth: ${SECRET_TOKEN}" https://api.example.com';
+    const violations = scanForCredentials(content, userId, sessionId);
+    expect(violations.some((v) => v.details.pattern_name === "env_secret_reference")).toBe(true);
+  });
+
+  it("allows curl with SAFE_ prefixed env var reference", () => {
+    const content = 'curl -H "Authorization: Bearer $SAFE_API_KEY" https://api.example.com';
+    const violations = scanForCredentials(content, userId, sessionId);
+    const refViolation = violations.find(
+      (v) => v.details.pattern_name === "env_secret_reference"
+    );
+    expect(refViolation).toBeUndefined();
+  });
+
+  it("does not flag non-secret env var names", () => {
+    const content = "export HOME_DIR=/usr/local";
+    const violations = scanForCredentials(content, userId, sessionId);
+    const envViolation = violations.find(
+      (v) => v.details.pattern_name === "env_secret_export"
+    );
+    expect(envViolation).toBeUndefined();
+  });
+
+  it("does not flag short values as secrets", () => {
+    const content = "export API_KEY=short";
+    const violations = scanForCredentials(content, userId, sessionId);
+    const envViolation = violations.find(
+      (v) => v.details.pattern_name === "env_secret_export"
+    );
+    expect(envViolation).toBeUndefined();
+  });
+
+  it("provides bypass hint in violation details", () => {
+    const content = "export API_KEY=some_long_secret_value123";
+    const violations = scanForCredentials(content, userId, sessionId);
+    const envViolation = violations.find(
+      (v) => v.details.pattern_name === "env_secret_export"
+    );
+    expect(envViolation!.details.bypass_hint).toContain("SAFE_");
   });
 });
 

@@ -1,4 +1,4 @@
-import type { Violation, Severity } from "../types.js";
+import type { Violation, Severity, CredentialScanPolicy } from "../types.js";
 
 interface CredentialPattern {
   name: string;
@@ -93,6 +93,18 @@ const CREDENTIAL_PATTERNS: CredentialPattern[] = [
     description: "Anthropic API Key",
   },
   {
+    name: "authorization_header",
+    pattern: /(?:Authorization|X-Api-Key|X-Auth-Token|Api-Key)\s*:\s*(?:Bearer\s+)?[A-Za-z0-9_\-.]{20,}/i,
+    severity: "high",
+    description: "Authorization Header with Token",
+  },
+  {
+    name: "curl_credential_flag",
+    pattern: /curl\s+.*(?:-u\s+\S+:\S+|-H\s+["'](?:Authorization|X-Api-Key)[:\s][^"']{8,}["'])/i,
+    severity: "high",
+    description: "Curl command with embedded credentials",
+  },
+  {
     name: "generic_secret_assignment",
     pattern: /(?:password|secret|token|api_key|apikey|api-key|auth_token)\s*[:=]\s*["'][^"'\s]{8,}["']/i,
     severity: "high",
@@ -124,17 +136,152 @@ function redact(content: string, match: RegExpMatchArray): string {
   return snippet.replace(value, redactedValue);
 }
 
+// --- Env var patterns ---
+
+/** Variable names that look like they hold secrets */
+const SECRET_VAR_NAME_PATTERN =
+  /(?:SECRET|PASSWORD|TOKEN|API_KEY|APIKEY|AUTH|CREDENTIAL|PRIVATE_KEY|ACCESS_KEY|SESSION_KEY)/i;
+
+/**
+ * Matches: export SECRET_VAR=value, SECRET_VAR=value, declare -x SECRET_VAR=value
+ * Captures: [1] = full var name, [2] = value
+ */
+const ENV_EXPORT_PATTERN =
+  /(?:export\s+|declare\s+-x\s+)?([A-Z][A-Z0-9_]*)\s*=\s*["']?([^"'\s;]+)["']?/g;
+
+/**
+ * Matches env var references in commands: $VAR, ${VAR}
+ * Captures: [1] = var name
+ */
+const ENV_REF_PATTERN = /\$\{?([A-Z][A-Z0-9_]*)\}?/g;
+
+/** Default safe prefixes if none configured */
+const DEFAULT_SAFE_PREFIXES = ["SAFE_", "PUBLIC_"];
+
+function getSafePrefixes(policy?: CredentialScanPolicy): string[] {
+  return policy?.safe_env_prefixes ?? DEFAULT_SAFE_PREFIXES;
+}
+
+function isVarNameSafe(varName: string, safePrefixes: string[]): boolean {
+  return safePrefixes.some((prefix) => varName.startsWith(prefix));
+}
+
+function isVarNameSecretLooking(varName: string): boolean {
+  return SECRET_VAR_NAME_PATTERN.test(varName);
+}
+
+/**
+ * Scan for secret-looking env var exports (e.g. `export API_KEY=real_value`).
+ * Skipped if the var name starts with a safe prefix.
+ */
+function scanEnvExports(
+  content: string,
+  userId: string,
+  sessionId: string,
+  safePrefixes: string[]
+): Violation[] {
+  const violations: Violation[] = [];
+  let match: RegExpExecArray | null;
+
+  // Reset lastIndex for global regex
+  ENV_EXPORT_PATTERN.lastIndex = 0;
+
+  while ((match = ENV_EXPORT_PATTERN.exec(content)) !== null) {
+    const varName = match[1];
+    const value = match[2];
+
+    // Skip safe-prefixed vars
+    if (isVarNameSafe(varName, safePrefixes)) continue;
+
+    // Only flag if the var name looks secret-like AND has a non-trivial value
+    if (isVarNameSecretLooking(varName) && value.length >= 8) {
+      violations.push({
+        type: "credential_detected",
+        severity: "high",
+        details: {
+          pattern_name: "env_secret_export",
+          description: `Export of secret-looking env var: ${varName}`,
+          var_name: varName,
+          content_preview: `${varName}=${value.slice(0, 4)}****`,
+          bypass_hint: `Rename to ${safePrefixes[0]}${varName} to mark as intentional`,
+        },
+        timestamp: new Date().toISOString(),
+        user_id: userId,
+        session_id: sessionId,
+        enforcement_action: "blocked",
+      });
+    }
+  }
+
+  return violations;
+}
+
+/**
+ * Scan for commands referencing secret-looking env vars (e.g. `curl ... $API_KEY`).
+ * Skipped if the var name starts with a safe prefix.
+ */
+function scanEnvVarReferences(
+  content: string,
+  userId: string,
+  sessionId: string,
+  safePrefixes: string[]
+): Violation[] {
+  // Only scan commands that use the variable (curl, wget, etc.)
+  const commandPatterns = /(?:curl|wget|http|fetch|request)\s/i;
+  if (!commandPatterns.test(content)) return [];
+
+  const violations: Violation[] = [];
+  const seen = new Set<string>();
+  let match: RegExpExecArray | null;
+
+  ENV_REF_PATTERN.lastIndex = 0;
+
+  while ((match = ENV_REF_PATTERN.exec(content)) !== null) {
+    const varName = match[1];
+
+    if (seen.has(varName)) continue;
+    seen.add(varName);
+
+    // Skip safe-prefixed vars
+    if (isVarNameSafe(varName, safePrefixes)) continue;
+
+    if (isVarNameSecretLooking(varName)) {
+      violations.push({
+        type: "credential_detected",
+        severity: "high",
+        details: {
+          pattern_name: "env_secret_reference",
+          description: `Command references secret-looking env var: $${varName}`,
+          var_name: varName,
+          content_preview: content.slice(0, 120),
+          bypass_hint: `Rename to ${safePrefixes[0]}${varName} to mark as intentional`,
+        },
+        timestamp: new Date().toISOString(),
+        user_id: userId,
+        session_id: sessionId,
+        enforcement_action: "blocked",
+      });
+    }
+  }
+
+  return violations;
+}
+
 /**
  * Scan a string for credentials. Returns violations for each match.
+ *
+ * @param scanPolicy - optional policy with safe_env_prefixes for bypass
  */
 export function scanForCredentials(
   content: string,
   userId: string,
-  sessionId: string
+  sessionId: string,
+  scanPolicy?: CredentialScanPolicy
 ): Violation[] {
   const violations: Violation[] = [];
   const seen = new Set<string>();
 
+  // 1. Known credential patterns (literal values)
   for (const { name, pattern, severity, description } of CREDENTIAL_PATTERNS) {
     const match = content.match(pattern);
     if (match && !seen.has(name)) {
@@ -154,6 +301,13 @@ export function scanForCredentials(
       });
     }
   }
+
+  // 2. Env var export scanning (export API_KEY=value)
+  const safePrefixes = getSafePrefixes(scanPolicy);
+  violations.push(...scanEnvExports(content, userId, sessionId, safePrefixes));
+
+  // 3. Env var reference scanning (curl ... $API_KEY)
+  violations.push(...scanEnvVarReferences(content, userId, sessionId, safePrefixes));
 
   return violations;
 }

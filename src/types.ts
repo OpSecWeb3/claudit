@@ -24,11 +24,17 @@ export interface ExtensionPolicy {
   };
 }
 
+export interface CredentialScanPolicy {
+  /** Env var prefixes that bypass credential scanning (e.g. ["SAFE_", "PUBLIC_"]) */
+  safe_env_prefixes: string[];
+}
+
 export interface TeamPolicy {
   version: string;
   team_id: string;
   enforcement: EnforcementMode;
   extensions: ExtensionPolicy;
+  credential_scan?: CredentialScanPolicy;
   updated_at: string;
 }
 
