@@ -1,0 +1,41 @@
+{
+  "version": "1.0",
+  "team_id": "radius",
+  "enforcement": "enforce",
+  "extensions": {
+    "mcp_servers": {
+      "mode": "allowlist",
+      "allowed": [
+        { "name": "github", "source": "npm:@modelcontextprotocol/server-github" },
+        { "name": "filesystem", "source": "npm:@modelcontextprotocol/server-filesystem" },
+        { "name": "postgres", "source": "npm:@modelcontextprotocol/server-postgres" }
+      ]
+    },
+    "hooks": {
+      "mode": "allowlist",
+      "allowed_commands": [
+        "eslint --fix",
+        "prettier --write",
+        "safety-guard check-tool",
+        "safety-guard scan-input",
+        "safety-guard audit-output"
+      ],
+      "blocked_patterns": [
+        "curl *",
+        "wget *",
+        "nc *",
+        "bash -c *",
+        "eval *"
+      ]
+    },
+    "skills": {
+      "mode": "allowlist",
+      "allowed": [
+        "commit-and-push",
+        "simplify",
+        "claude-api"
+      ]
+    }
+  },
+  "updated_at": "2026-03-05T00:00:00.000Z"
+}

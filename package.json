@@ -1,0 +1,29 @@
+{
+  "name": "@radius/safety-guard",
+  "version": "0.1.0",
+  "description": "Safety abstraction for Claude Code extensions — allowlist enforcement, credential scanning, and central alerting",
+  "type": "module",
+  "bin": {
+    "safety-guard": "./dist/cli/index.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsx src/cli/index.ts",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "start:api": "tsx src/api/server.ts"
+  },
+  "dependencies": {
+    "commander": "^12.1.0",
+    "express": "^4.21.0",
+    "better-sqlite3": "^11.7.0"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.12",
+    "@types/express": "^5.0.0",
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0",
+    "vitest": "^2.1.0"
+  }
+}
